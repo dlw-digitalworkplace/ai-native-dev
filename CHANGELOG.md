@@ -9,6 +9,18 @@ decision ID (e.g. D23).
 
 > Versions before 0.4.0 were reconstructed retroactively from git history and the design log.
 
+## [0.29.1] — 2026-12-07
+
+### Fixed
+- **Telemetry `report` took about 2 minutes on Windows.** The Copilot session lookup spawned roughly
+  ten processes for every session folder under `~/.copilot/session-state`. It ran on Claude Code too,
+  because `report` probed both hosts. With ~100 Copilot sessions on disk, that was ~117 s per phase.
+  `report` now reads the running host from its shell environment (`COPILOT_CLI` /
+  `COPILOT_AGENT_SESSION_ID`, else `CLAUDECODE`) and opens only that host's store. It still probes both
+  stores from a bare terminal, and `AIND_AGENT_HOST` still overrides. The Copilot lookup now matches all
+  `workspace.yaml` files in one `awk` pass. Collection drops to ~1–2 s. It returns the same session file
+  as before.
+
 ## [0.29.0] — 2026-10-19
 
 ### Added

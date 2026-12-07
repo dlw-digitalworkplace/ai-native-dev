@@ -251,21 +251,38 @@ _claude_models() {
 
 # Copilot: find the session whose workspace.yaml git_root/cwd is this repo; newest wins. Matches the
 # MAIN checkout (session launch identity) so it also resolves when the shell cd'd into a worktree.
+# ONE awk pass over every workspace.yaml, canonicalising in-process the same way _canon does. Do not
+# go back to a per-session grep/sed/tr/cygpath loop: on Windows each process spawn costs tens of ms,
+# and with ~100 sessions on disk that loop took about 2 minutes per `report`.
 _copilot_file() {
-  local base root wsf gr cwd cand best="" bestt=0 t
+  local base root wsf cand best=""
+  local -a wsfs cands=()
   base="$(_home)/.copilot/session-state"
   [[ -d "$base" ]] || return 1
   root="$(_canon "$(_main_root)")"
-  for wsf in "$base"/*/workspace.yaml; do
-    [[ -f "$wsf" ]] || continue
-    gr="$(grep -m1 '^git_root:' "$wsf" 2>/dev/null | sed 's/^git_root:[[:space:]]*//' | tr -d '\r"')"
-    cwd="$(grep -m1 '^cwd:' "$wsf" 2>/dev/null | sed 's/^cwd:[[:space:]]*//' | tr -d '\r"')"
-    [[ ( -n "$gr" && "$(_canon "$gr")" == "$root" ) || ( -n "$cwd" && "$(_canon "$cwd")" == "$root" ) ]] || continue
-    cand="$(dirname "$wsf")/events.jsonl"
-    [[ -f "$cand" ]] || continue
-    t="$(stat -c %Y "$cand" 2>/dev/null || echo 0)"
-    if (( t > bestt )); then bestt="$t"; best="$cand"; fi
-  done
+  wsfs=("$base"/*/workspace.yaml)
+  [[ -f "${wsfs[0]}" ]] || return 1
+  while IFS= read -r wsf; do
+    [[ -n "$wsf" ]] || continue
+    cand="${wsf%/*}/events.jsonl"
+    [[ -f "$cand" ]] && cands+=("$cand")
+  done < <(awk -v root="$root" '
+    # Mirror _canon: strip CR and quotes, backslash -> slash, lowercase, drop trailing slashes; map an
+    # MSYS /c/... path to c:/... only when the root itself is in drive form (cygpath -m would).
+    function canon(p) {
+      gsub(/[\r"]/, "", p); gsub(/\\/, "/", p); p = tolower(p)
+      if (root ~ /^[a-z]:\// && p ~ /^\/[a-z]\//) p = substr(p, 2, 1) ":" substr(p, 3)
+      sub(/\/+$/, "", p); return p
+    }
+    /^(git_root|cwd):/ {
+      key = $0; sub(/:.*/, "", key)
+      if ((FILENAME, key) in seen) next
+      seen[FILENAME, key] = 1
+      v = $0; sub(/^[a-z_]+:[ \t]*/, "", v)
+      if (v != "" && canon(v) == root && !(FILENAME in hit)) { hit[FILENAME] = 1; print FILENAME }
+    }' "${wsfs[@]}" 2>/dev/null)
+  # Newest mtime wins — one ls for all matches, not a stat per match.
+  (( ${#cands[@]} )) && best="$(ls -t "${cands[@]}" 2>/dev/null | head -1)"
   [[ -n "$best" ]] && { USAGE_FILE="$best"; return 0; }
   return 1
 }
@@ -305,6 +322,15 @@ _usage_diag() {
 aind_collect_usage() {
   local lo="$1" hi="$2" forced cf="" pf=""
   forced="$(printf '%s' "${AIND_AGENT_HOST:-}" | tr '[:upper:]' '[:lower:]' | tr -d '\r')"
+  # No override: the running host announces itself in its shell env (Copilot: COPILOT_CLI /
+  # COPILOT_AGENT_SESSION_ID; Claude Code: CLAUDECODE), so only that host's store is read. Copilot is
+  # checked first because a copilot launched from a Claude Code terminal inherits CLAUDECODE. Only a
+  # bare terminal (neither set) falls through to probing both stores.
+  if [[ -z "$forced" ]]; then
+    if [[ -n "${COPILOT_CLI:-}${COPILOT_AGENT_SESSION_ID:-}" ]]; then forced=copilot
+    elif [[ -n "${CLAUDECODE:-}" ]]; then forced=claude
+    fi
+  fi
   USAGE_HOST=""; USAGE_MODELS='{}'; USAGE_FILE=""; USAGE_ANCHOR=""
   USAGE_CLAUDE_BASE=""; USAGE_CLAUDE_SLUG=""   # so a miss is reported against THIS call's lookup
   case "$forced" in
