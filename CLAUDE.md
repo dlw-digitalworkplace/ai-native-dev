@@ -669,6 +669,12 @@ design-log/ D<N>-<slug>.md decisions + README.md index + design-doc.md (how-it-w
   **`/relations/-`** paths are built **inside jq**, never as a shell arg — a leading-slash argv is
   rewritten to a Windows path by MSYS. One append-only attachment **per phase-run** (ADO attachments
   are immutable blobs, so a "kept-current" file would force a fragile read-modify-write).
+- **Session discovery must not spawn processes per session folder (bit us: ~2 min per `report`).**
+  On Windows a process spawn costs tens of ms. The old `_copilot_file` ran grep/sed/tr/cygpath for each
+  of ~100 Copilot sessions, and ran even on Claude because `report` probed both hosts. Now `report`
+  reads the host from env (`COPILOT_CLI`/`COPILOT_AGENT_SESSION_ID` first, then `CLAUDECODE`) and opens
+  only that store. The Copilot match is one `awk` pass over all `workspace.yaml` files. Keep new
+  lookups O(1) in processes, not O(sessions).
 - **Best-effort, never blocks a phase, inert unless `telemetry.enabled`** — same discipline as the
   lessons emitter above; a missing marker / no session file / missing creds / ADO hiccup all WARN and
   return 0.
